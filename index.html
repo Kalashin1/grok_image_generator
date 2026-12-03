@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grok Image Studio</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+<main class="mx-auto max-w-3xl px-4 py-10">
+  <h1 class="text-3xl font-bold tracking-tight">Grok Image Studio</h1>
+  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Write a prompt, optionally attach reference images, then generate and download.</p>
+
+  <div class="mt-6 space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block text-sm font-medium">xAI API key
+        <input id="key" type="password" autocomplete="off" placeholder="xai-..." class="mt-1 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700">
+      </label>
+      <label class="block text-sm font-medium">Model
+        <input id="model" value="grok-imagine-image" class="mt-1 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700">
+      </label>
+    </div>
+
+    <label class="block text-sm font-medium">Prompt
+      <textarea id="prompt" rows="4" placeholder="A collage of London landmarks in a stenciled street-art style" class="mt-1 w-full rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700"></textarea>
+    </label>
+
+    <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block text-sm font-medium">Number of images
+        <select id="n" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900">
+          <option>1</option><option>2</option><option>3</option><option>4</option>
+        </select>
+      </label>
+      <label class="block text-sm font-medium">Aspect ratio
+        <select id="ar" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900">
+          <option value="">Auto</option><option>1:1</option><option>16:9</option><option>9:16</option><option>3:2</option><option>2:3</option>
+        </select>
+      </label>
+    </div>
+
+    <div>
+      <span class="block text-sm font-medium">Reference images <span class="font-normal text-slate-500">(optional, up to 3)</span></span>
+      <label id="drop" class="mt-1 flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 hover:border-indigo-500 dark:border-slate-700">
+        <span>Click or drop images here</span>
+        <input id="files" type="file" accept="image/*" multiple class="hidden">
+      </label>
+      <div id="thumbs" class="mt-3 flex flex-wrap gap-3"></div>
+    </div>
+
+    <button id="go" class="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50">Generate</button>
+    <p id="err" class="hidden rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300"></p>
+  </div>
+
+  <div id="loading" class="mt-8 hidden items-center justify-center gap-3 text-sm text-slate-500">
+    <svg class="h-5 w-5 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" opacity=".25"/><path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" stroke-width="4"/></svg>
+    Generating…
+  </div>
+  <div id="results" class="mt-8 grid gap-5 sm:grid-cols-2"></div>
+
+  <p class="mt-10 text-xs text-slate-400">Your API key is sent only to api.x.ai from your browser. For production, call the API from your own backend instead.</p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const API = "https://api.x.ai/v1";
+let files = [];
+
+try { $("key").value = sessionStorage.getItem("xai_key") || ""; } catch (e) {}
+
+const toDataUrl = f => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(r.result);
+  r.onerror = () => rej(new Error("Could not read " + f.name));
+  r.readAsDataURL(f);
+});
+
+function addFiles(list) {
+  const imgs = [...list].filter(f => f.type.startsWith("image/"));
+  files = [...files, ...imgs].slice(0, 3);
+  renderThumbs();
+}
+
+function renderThumbs() {
+  $("thumbs").innerHTML = "";
+  files.forEach((f, i) => {
+    const w = document.createElement("div");
+    w.className = "relative";
+    w.innerHTML = `<img class="h-20 w-20 rounded-lg object-cover" src="${URL.createObjectURL(f)}" alt="">
+      <button type="button" class="absolute -right-2 -top-2 h-6 w-6 rounded-full bg-slate-800 text-xs text-white">×</button>`;
+    w.querySelector("button").onclick = () => { files.splice(i, 1); renderThumbs(); };
+    $("thumbs").appendChild(w);
+  });
+}
+
+$("files").onchange = e => { addFiles(e.target.files); e.target.value = ""; };
+$("drop").ondragover = e => e.preventDefault();
+$("drop").ondrop = e => { e.preventDefault(); addFiles(e.dataTransfer.files); };
+
+function showError(msg) {
+  $("err").textContent = msg;
+  $("err").classList.toggle("hidden", !msg);
+}
+
+async function generate() {
+  const key = $("key").value.trim();
+  const prompt = $("prompt").value.trim();
+  if (!key) return showError("Please enter your xAI API key.");
+  if (!prompt) return showError("Please enter a prompt.");
+  showError("");
+  try { sessionStorage.setItem("xai_key", key); } catch (e) {}
+
+  $("go").disabled = true;
+  $("loading").classList.replace("hidden", "flex");
+  $("results").innerHTML = "";
+
+  try {
+    const body = {
+      model: $("model").value.trim() || "grok-imagine-image",
+      prompt,
+      n: parseInt($("n").value, 10),
+      response_format: "b64_json"
+    };
+    if ($("ar").value) body.aspect_ratio = $("ar").value;
+
+    let endpoint = "/images/generations";
+    if (files.length) {
+      endpoint = "/images/edits";
+      const urls = await Promise.all(files.map(toDataUrl));
+      if (urls.length === 1) body.image = { url: urls[0], type: "image_url" };
+      else body.images = urls.map(u => ({ url: u, type: "image_url" }));
+    }
+
+    const res = await fetch(API + endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error?.message || data.error || data.message || `Request failed (${res.status})`);
+
+    const items = data.data || [];
+    if (!items.length) throw new Error("No images were returned.");
+    items.forEach((it, i) => addResult(it, i));
+  } catch (e) {
+    showError(e.message || "Something went wrong. If this is a network error, the API may be blocking browser requests (CORS); use a small backend proxy.");
+  } finally {
+    $("go").disabled = false;
+    $("loading").classList.replace("flex", "hidden");
+  }
+}
+
+function addResult(item, i) {
+  const src = item.b64_json ? `data:image/jpeg;base64,${item.b64_json}` : item.url;
+  const name = `grok-image-${Date.now()}-${i + 1}.jpg`;
+  const card = document.createElement("div");
+  card.className = "overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900";
+  card.innerHTML = `<img class="w-full" src="${src}" alt="Generated image ${i + 1}">
+    <div class="p-3"><button class="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900">Download</button></div>`;
+  card.querySelector("button").onclick = () => download(src, name);
+  $("results").appendChild(card);
+}
+
+async function download(src, name) {
+  try {
+    const blob = await (await fetch(src)).blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) {
+    window.open(src, "_blank"); // fallback if the remote URL blocks fetch
+  }
+}
+
+$("go").onclick = generate;
+</script>
+</body>
+</html>
